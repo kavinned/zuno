@@ -13,6 +13,7 @@ interface LayoutProps {
   onSidebarWidthChange: (width: number) => void;
   onNavigateAlbum: (album: Album) => void;
   onNavigatePlaylist: (playlist: Playlist) => void;
+  onOpenDownloads?: () => void;
   showSearchBar: boolean;
   searchQuery?: string;
   onOpenSearch: () => void;
@@ -46,6 +47,7 @@ export function Layout({
   onSidebarWidthChange,
   onNavigateAlbum,
   onNavigatePlaylist,
+  onOpenDownloads,
   showSearchBar,
   searchQuery,
   onOpenSearch,
@@ -241,6 +243,7 @@ export function Layout({
             onWidthChange={onSidebarWidthChange}
             onNavigateAlbum={onNavigateAlbum}
             onNavigatePlaylist={onNavigatePlaylist}
+            onOpenDownloads={onOpenDownloads}
           />
         )}
         {/* No backdrop-blur: `bg-background` is fully opaque, so a backdrop filter here costs a

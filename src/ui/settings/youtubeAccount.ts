@@ -80,17 +80,7 @@ export function setAuthenticatedStreaming(enabled: boolean): void {
   writeLocalBooleanSetting(AUTHENTICATED_STREAMING_KEY, enabled, CHANGE_EVENT);
 }
 
-/**
- * Sets this flag and nothing else.
- *
- * It used to also drive `setAuthenticatedStreaming`, which made a setter quietly mutate a
- * second setting — invisible at the call site and wrong for the toolbar shortcut, where the
- * point is to flip one thing. Callers that *want* both now say so; the Settings toggle does,
- * the toolbar button does not.
- *
- * The two are technically independent: the scrobble pings go out through the authenticated
- * music client whatever stream resolution is doing.
- */
+/** The pings go out through the authenticated music client, whatever resolved the stream. */
 export function setYouTubeScrobbling(enabled: boolean): void {
   cachedScrobbling = enabled;
   writeLocalBooleanSetting(SCROBBLING_KEY, enabled, CHANGE_EVENT);

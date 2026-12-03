@@ -10,6 +10,7 @@ import {
 import { Switch } from "@/components/motion/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import { RangeSlider } from "@/components/motion/range-slider";
+import { NewBadge } from "../components/NewBadge";
 import { setEqualizerEnabled, useEqualizerEnabled } from "../settings/equalizer";
 import { EqualizerPanel } from "../components/Equalizer";
 import { AddonSourcesSettings } from "../settings/AddonSourcesSettings";
@@ -223,9 +224,21 @@ import {
   useDiscordPresenceEnabled,
 } from "../settings/discord";
 import {
+  setLastFmHidden,
   setLastFmScrobblingEnabled,
+  useLastFmHidden,
   useLastFmScrobblingEnabled,
 } from "../settings/lastfm";
+import { AUTO_DOWNLOAD_PLAYS, setAutoDownload, useAutoDownload } from "../settings/autoDownload";
+import {
+  MAX_VIDEO_OFFSET_MS,
+  setMusicVideoBlur,
+  setMusicVideoEnabled,
+  setMusicVideoOffsetMs,
+  useMusicVideoBlur,
+  useMusicVideoEnabled,
+  useMusicVideoOffsetMs,
+} from "../settings/musicVideo";
 import { isLinux, isMacOS, isTilingWindowManager, subscribeTilingWindowManager } from "../platform";
 import { GITHUB_NEW_ISSUE_URL, GITHUB_REPOSITORY_URL } from "../links";
 import { AccountAvatar, AccountSwitcher, AddGoogleAccountButton, GoogleAccountSwitcher } from "../components/AccountSwitcher";
@@ -388,11 +401,13 @@ function SettingRow({
   title,
   description,
   disabled,
+  isNew,
   children,
 }: {
   title: string;
   description?: ReactNode;
   disabled?: boolean;
+  isNew?: boolean;
   /** Receives the id of the row title so the control can point `aria-labelledby` at it. */
   children: (labelId: string) => ReactNode;
 }) {
@@ -406,8 +421,11 @@ function SettingRow({
       )}
     >
       <span className="flex min-w-0 flex-col gap-0.5">
-        <span id={labelId} className="text-sm font-medium text-foreground">
-          {title}
+        <span className="flex items-center gap-2">
+          <span id={labelId} className="text-sm font-medium text-foreground">
+            {title}
+          </span>
+          {isNew && <NewBadge />}
         </span>
         {description ? (
           <span className="text-sm text-muted-foreground">{description}</span>
@@ -510,15 +528,17 @@ function SettingToggle({
   checked,
   onCheckedChange,
   disabled,
+  isNew,
 }: {
   title: string;
   description?: ReactNode;
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
   disabled?: boolean;
+  isNew?: boolean;
 }) {
   return (
-    <SettingRow title={title} description={description} disabled={disabled}>
+    <SettingRow title={title} description={description} disabled={disabled} isNew={isNew}>
       {(labelId) => (
         <Switch
           checked={checked}
@@ -664,6 +684,10 @@ export function SettingsPage({
   const audioEngineMode = useAudioEngineMode();
   const authenticatedStreaming = useAuthenticatedStreaming();
   const youtubeScrobbling = useYouTubeScrobbling();
+  const autoDownload = useAutoDownload();
+  const musicVideoEnabled = useMusicVideoEnabled();
+  const musicVideoBlur = useMusicVideoBlur();
+  const musicVideoOffsetMs = useMusicVideoOffsetMs();
   const preferredLyricsSource = usePreferredLyricsSourceId();
   const lyricsFontScale = useLyricsFontScale();
   const motionArtwork = useMotionArtworkEnabled();
@@ -726,6 +750,7 @@ export function SettingsPage({
   );
   const [clearingDownloads, setClearingDownloads] = useState(false);
   const lastFmScrobblingEnabled = useLastFmScrobblingEnabled();
+  const lastFmHidden = useLastFmHidden();
   const discordPresenceEnabled = useDiscordPresenceEnabled();
   const discordHideWhenPaused = useDiscordHideWhenPaused();
   const localPlaylists = useSyncExternalStore(
@@ -1261,61 +1286,71 @@ export function SettingsPage({
               }
             />
 
-            <div className="flex flex-col gap-5">
-              <SettingToggle
-                title="Scrobble plays"
-                description="Send now playing updates and scrobbles after a track reaches the Last.fm listening threshold."
-                checked={lastFmSession ? lastFmScrobblingEnabled : false}
-                disabled={!lastFmSession}
-                onCheckedChange={setLastFmScrobblingEnabled}
-              />
+            <SettingToggle
+              title="Use Last.fm"
+              isNew
+              description="Off hides every Last.fm button and setting, and stops scrobbling."
+              checked={!lastFmHidden}
+              onCheckedChange={(enabled) => setLastFmHidden(!enabled)}
+            />
 
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <span className={cn(SETTING_LABEL, "min-w-0 flex-1")}>
-                  <strong>Account connection</strong>
-                  <span>
-                    {lastFmAuth
-                      ? "Approve the connection in your browser, then finish it here."
-                      : lastFmSession
-                        ? "Disconnecting stops future Last.fm updates from this app."
-                        : "A browser window will open so you can approve this app on Last.fm."}
+            {!lastFmHidden && (
+              <div className="flex flex-col gap-5">
+                <SettingToggle
+                  title="Scrobble plays"
+                  description="Send now playing updates and scrobbles after a track reaches the Last.fm listening threshold."
+                  checked={lastFmSession ? lastFmScrobblingEnabled : false}
+                  disabled={!lastFmSession}
+                  onCheckedChange={setLastFmScrobblingEnabled}
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className={cn(SETTING_LABEL, "min-w-0 flex-1")}>
+                    <strong>Account connection</strong>
+                    <span>
+                      {lastFmAuth
+                        ? "Approve the connection in your browser, then finish it here."
+                        : lastFmSession
+                          ? "Disconnecting stops future Last.fm updates from this app."
+                          : "A browser window will open so you can approve this app on Last.fm."}
+                    </span>
                   </span>
-                </span>
-                {lastFmSession ? (
-                  <button
-                    className="flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-card disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    type="button"
-                    disabled={lastFmBusy}
-                    onClick={() => void handleDisconnectLastFm()}
-                  >
-                    <LastFmIcon size={18} />
-                    {lastFmBusy ? "Disconnecting..." : "Disconnect"}
-                  </button>
-                ) : lastFmAuth ? (
-                  <button
-                    className="flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    type="button"
-                    disabled={lastFmBusy}
-                    onClick={() => void handleFinishLastFmAuth()}
-                  >
-                    <LastFmIcon size={18} />
-                    {lastFmBusy ? "Finishing..." : "Finish connection"}
-                  </button>
-                ) : (
-                  <button
-                    className="flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    type="button"
-                    disabled={lastFmBusy}
-                    onClick={() => void handleStartLastFmAuth()}
-                  >
-                    <LastFmIcon size={18} />
-                    {lastFmBusy ? "Opening..." : "Connect Last.fm"}
-                  </button>
-                )}
-              </div>
+                  {lastFmSession ? (
+                    <button
+                      className="flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-card disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      type="button"
+                      disabled={lastFmBusy}
+                      onClick={() => void handleDisconnectLastFm()}
+                    >
+                      <LastFmIcon size={18} />
+                      {lastFmBusy ? "Disconnecting..." : "Disconnect"}
+                    </button>
+                  ) : lastFmAuth ? (
+                    <button
+                      className="flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      type="button"
+                      disabled={lastFmBusy}
+                      onClick={() => void handleFinishLastFmAuth()}
+                    >
+                      <LastFmIcon size={18} />
+                      {lastFmBusy ? "Finishing..." : "Finish connection"}
+                    </button>
+                  ) : (
+                    <button
+                      className="flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      type="button"
+                      disabled={lastFmBusy}
+                      onClick={() => void handleStartLastFmAuth()}
+                    >
+                      <LastFmIcon size={18} />
+                      {lastFmBusy ? "Opening..." : "Connect Last.fm"}
+                    </button>
+                  )}
+                </div>
 
-              {lastFmError && <p className="text-sm text-destructive">{lastFmError}</p>}
-            </div>
+                {lastFmError && <p className="text-sm text-destructive">{lastFmError}</p>}
+              </div>
+            )}
           </section>
 
           <section className={SETTINGS_CARD} aria-labelledby="discord-settings-title">
@@ -1713,6 +1748,13 @@ export function SettingsPage({
               )}
             </SettingRow>
 
+            <SettingToggle
+              title="Download songs you play often"
+              isNew
+              description={`Saves a song for offline after ${AUTO_DOWNLOAD_PLAYS} plays. Progress shows on the downloads button.`}
+              checked={autoDownload}
+              onCheckedChange={setAutoDownload}
+            />
           </section>
 
           <section className={SETTINGS_CARD} aria-labelledby="library-lyrics-title">
@@ -1725,7 +1767,7 @@ export function SettingsPage({
 
             <SettingRow
               title="Translate lyrics"
-              description="Shows a translation under each line. Sends the lyrics to Google Translate."
+              description="Shows a translation, or the words in Latin letters, under each line. Sends the lyrics to Google Translate."
             >
               {(labelId) => (
                 <Select
@@ -1738,7 +1780,11 @@ export function SettingsPage({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value={TRANSLATION_OFF}>Off</SelectItem>
-                    <SelectItem value={ROMANIZATION_MODE}>Romanize</SelectItem>
+                    <SelectItem value={ROMANIZATION_MODE} textValue="Romanize">
+                      <span className="flex items-center gap-2">
+                        Romanize <NewBadge />
+                      </span>
+                    </SelectItem>
                     {TRANSLATION_LANGUAGES.map((code) => (
                       <SelectItem key={code} value={code}>
                         {getLanguageLabel(code)}
@@ -1749,6 +1795,45 @@ export function SettingsPage({
               )}
             </SettingRow>
 
+
+            <SettingToggle
+              title="Music video background"
+              isNew
+              description="Plays the song's video, muted, behind the lyrics. Loads a second YouTube player, about 90 MB."
+              checked={musicVideoEnabled}
+              onCheckedChange={setMusicVideoEnabled}
+            />
+
+            {musicVideoEnabled && (
+              <>
+                <SettingToggle
+                  title="Blur the video"
+                  isNew
+                  description="Softens it into a backdrop. Off shows it sharp."
+                  checked={musicVideoBlur}
+                  onCheckedChange={setMusicVideoBlur}
+                />
+
+                <SettingRow
+                  title="Video sync"
+                  isNew
+                  description={`${musicVideoOffsetMs > 0 ? "+" : ""}${musicVideoOffsetMs} ms. Positive shows the video later than the sound.`}
+                >
+                  {() => (
+                    <RangeSlider
+                      className="w-52"
+                      value={musicVideoOffsetMs}
+                      min={-MAX_VIDEO_OFFSET_MS}
+                      max={MAX_VIDEO_OFFSET_MS}
+                      step={50}
+                      showTicks={false}
+                      onValueChange={setMusicVideoOffsetMs}
+                      aria-label="Video sync offset"
+                    />
+                  )}
+                </SettingRow>
+              </>
+            )}
 
             <SettingRow
               title="Lyrics text size"
@@ -2175,11 +2260,7 @@ export function SettingsPage({
 
             <SettingRow
               title="Playback method"
-              description={
-                audioEngineMode === "native"
-                  ? "Zuno plays each track itself. About 90 MB lighter, slower to start, no gapless or crossfade."
-                  : "A hidden YouTube frame plays each track. Costs about 90 MB, starts faster, required for gapless and crossfade."
-              }
+              description={AUDIO_ENGINE_MODES.find((option) => option.value === audioEngineMode)?.hint}
             >
               {() => (
                 <Select
@@ -2216,14 +2297,9 @@ export function SettingsPage({
 
             <SettingToggle
               title="Add plays to YouTube Music history"
-              description="Reports plays to YouTube, feeding its recommendations. Also enables the setting above. The YouTube frame always reports its own."
+              description="Reports plays to YouTube, feeding its recommendations."
               checked={youtubeScrobbling}
-              onCheckedChange={(enabled) => {
-                // Paired here rather than inside the setter, so the toolbar shortcut can flip
-                // scrobbling on its own without silently changing stream resolution too.
-                setYouTubeScrobbling(enabled);
-                setAuthenticatedStreaming(enabled);
-              }}
+              onCheckedChange={setYouTubeScrobbling}
             />
           </section>
 
@@ -2404,7 +2480,7 @@ export function SettingsPage({
               </p>
             </div>
 
-            {TOOLBAR_ITEMS.map((item) => (
+            {TOOLBAR_ITEMS.filter((item) => !(lastFmHidden && item.id === "lastfm")).map((item) => (
               <ToolbarItemToggle key={item.id} item={item} />
             ))}
           </section>

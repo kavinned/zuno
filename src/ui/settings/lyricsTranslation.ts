@@ -37,6 +37,7 @@ export const TRANSLATION_LANGUAGES = [
     "ar",
     "hi",
     "ur",
+    "fa",
     "ja",
     "ko",
     "zh-CN",

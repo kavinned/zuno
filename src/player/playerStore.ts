@@ -106,6 +106,8 @@ type PlayerControllerMethod =
   | "getPlaybackRate"
   | "setPitch"
   | "getPitch"
+  | "isTrackSpeedLocked"
+  | "setTrackSpeedLocked"
   | "setSleepTimer"
   | "getSleepTimerRemainingMs"
   | "getLyrics"
@@ -184,6 +186,8 @@ class ActivePlayerController implements PlayerControllerActions {
   getPlaybackRate = () => tabManager.getActivePlayer().getPlaybackRate();
   setPitch = (semitones: number) => tabManager.getActivePlayer().setPitch(semitones);
   getPitch = () => tabManager.getActivePlayer().getPitch();
+  isTrackSpeedLocked = () => tabManager.getActivePlayer().isTrackSpeedLocked();
+  setTrackSpeedLocked = (locked: boolean) => tabManager.getActivePlayer().setTrackSpeedLocked(locked);
   setSleepTimer = (minutes: number | null) =>
     tabManager.getActivePlayer().setSleepTimer(minutes);
   getSleepTimerRemainingMs = () =>

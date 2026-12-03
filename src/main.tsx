@@ -21,6 +21,8 @@ import { hydrateLosslessOptOuts } from "./internal/losslessOptOut";
 import { hydrateAudioEngineMode } from "./ui/settings/audioEngine";
 import { hydrateEqualizer } from "./ui/settings/equalizer";
 import { hydrateVolumeNormalization } from "./ui/settings/volumeNormalization";
+import { hydrateAutoDownload } from "./ui/settings/autoDownload";
+import { hydrateMusicVideoSettings } from "./ui/settings/musicVideo";
 import { hydrateHiddenPlaylists } from "./ui/settings/hiddenPlaylists";
 import { hydratePinnedPlaylists } from "./ui/settings/pinnedPlaylists";
 import { hydrateOutputDevice } from "./ui/settings/audioOutputDevice";
@@ -86,6 +88,8 @@ void Promise.all([
   // Rust starts flat every launch, so the stored curve has to be pushed back down.
   hydrateEqualizer(),
   hydrateVolumeNormalization(),
+  hydrateAutoDownload(),
+  hydrateMusicVideoSettings(),
   hydrateHiddenPlaylists(),
   hydratePinnedPlaylists(),
   hydrateLosslessOptOuts(),
