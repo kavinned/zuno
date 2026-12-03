@@ -428,7 +428,7 @@ const ARTWORK_FALLBACK =
 
 function SidebarAlbumArtwork({ album }: { album: Album }) {
   if (isLikedSongsId(album.id)) {
-    return <img className={ARTWORK_TILE} src={likedSongsCover} alt="" />;
+    return <img className={ARTWORK_TILE} src={likedSongsCover} alt="" draggable={false} />;
   }
 
   return (
@@ -445,7 +445,7 @@ function SidebarAlbumArtwork({ album }: { album: Album }) {
 
 function SidebarPlaylistArtwork({ playlist }: { playlist: Playlist }) {
   if (isLikedSongsId(playlist.id, playlist.kind)) {
-    return <img className={ARTWORK_TILE} src={likedSongsCover} alt="" />;
+    return <img className={ARTWORK_TILE} src={likedSongsCover} alt="" draggable={false} />;
   }
 
   if (playlist.kind === "local") {
@@ -1306,6 +1306,7 @@ export function Sidebar({
                 data-sidebar-item-id={album.id}
                 data-sidebar-item-type="albums"
                 className={itemClasses(album.id, "albums")}
+                onDragStart={(event) => event.preventDefault()}
                 onPointerDown={(event) => handleSidebarItemPointerDown(event, album.id, "albums")}
                 onClick={() => handleSidebarItemClick(() => {
                   if (album.id === "LM" && libraryState.library?.likedSongsPlaylist) {
@@ -1351,6 +1352,7 @@ export function Sidebar({
                     data-sidebar-item-id={playlist.id}
                     data-sidebar-item-type="playlists"
                     className={itemClasses(playlist.id, "playlists")}
+                    onDragStart={(event) => event.preventDefault()}
                     // Pinned rows sit above the order a drag writes, so they don't start one.
                     onPointerDown={(event) => {
                       if (!pinnedPlaylistIds.includes(playlist.id)) {

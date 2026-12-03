@@ -276,6 +276,7 @@ export function TrackArtwork({
           )}
           src={currentArtworkUrl}
           alt=""
+          draggable={false}
           loading={loading}
           /*
            * Decode off the main thread. The default is `auto`, which lets the browser decode
