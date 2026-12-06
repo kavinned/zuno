@@ -37,18 +37,29 @@ import {
 } from "../../settings/playerControls";
 import {
   getLocalPlaylistItems,
+  getLocalPlaylistsVersion,
   isLocalPlaylist,
   subscribeToLocalPlaylists,
 } from "../../../player/localPlaylists";
 import {
   barePlaylistId,
   isTrackKnownInPlaylist,
+  onPlaylistMembershipMutation,
   rememberTrackInPlaylists,
   usePlaylistMembershipVersion,
 } from "../../../player/playlistMembership";
+import {
+  applyLoadedPlaylistTracks,
+  applyMembershipMutationToLoadedTracks,
+  canCheckRemoteDefaultPlaylist,
+  clearCheckedMembershipOnForget,
+  resolveDefaultPlaylistMembership,
+  type CheckedDefaultPlaylistMembership,
+  type LoadedDefaultPlaylistTracks,
+} from "../../../player/defaultPlaylistMembership";
 import { logInternalError } from "../../../internal/logging";
 import { setLosslessOptOut } from "../../../internal/losslessOptOut";
-import type { Playlist } from "../../../datasource/types";
+import type { Playlist, Track } from "../../../datasource/types";
 
 const NO_LOCAL_PLAYLISTS: Playlist[] = [];
 const getNoLocalPlaylists = () => NO_LOCAL_PLAYLISTS;
@@ -71,22 +82,28 @@ export function TrackInfo() {
 
   const defaultPlaylist = useDefaultPlaylist();
   const membershipVersion = usePlaylistMembershipVersion();
-  const [checkedMembership, setCheckedMembership] = useState<{
-    trackId: string;
-    playlistId: string;
-    isIn: boolean;
-  } | null>(null);
+  const [defaultPlaylistTracks, setDefaultPlaylistTracks] =
+    useState<LoadedDefaultPlaylistTracks | null>(null);
+  const [checkedMembership, setCheckedMembership] =
+    useState<CheckedDefaultPlaylistMembership | null>(null);
   const [isDefaultMenuOpen, setIsDefaultMenuOpen] = useState(false);
   const [isAddonInfoOpen, setIsAddonInfoOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [isAddingToPlaylist, setIsAddingToPlaylist] = useState(false);
   const [checkingTrackId, setCheckingTrackId] = useState<string | null>(null);
-  const isCheckingMembership = checkingTrackId === currentTrack?.id;
+  const [loadingPlaylistId, setLoadingPlaylistId] = useState<string | null>(null);
+  const addRequestIdRef = useRef(0);
 
   const localPlaylists = useSyncExternalStore(
     subscribeToLocalPlaylists,
     getLocalPlaylistItems,
     getNoLocalPlaylists,
+  );
+  // Tracks local-playlist-tracks writes too, since getLocalPlaylistItems memoizes only on folders.
+  const localPlaylistsVersion = useSyncExternalStore(
+    subscribeToLocalPlaylists,
+    getLocalPlaylistsVersion,
+    () => 0,
   );
 
   const playlists = useMemo(() => {
@@ -140,41 +157,141 @@ export function TrackInfo() {
     );
   }, [defaultPlaylist, playlists]);
 
+  const hasLibrary = libraryState.library !== null;
+  const canCheckRemote = canCheckRemoteDefaultPlaylist(libraryState.status, hasLibrary);
+  const isSessionConfirmed = libraryState.sessionConfirmedAt !== null;
+  const activeAccountName = libraryState.library?.account?.name ?? "";
+
   const isCurrentTrackInPlaylist = useMemo(() => {
-    if (!currentTrack || !targetPlaylist) return false;
-    if (isTrackKnownInPlaylist(currentTrack, targetPlaylist)) return true;
-    if (
-      checkedMembership
-      && checkedMembership.trackId === currentTrack.id
-      && barePlaylistId(checkedMembership.playlistId) === barePlaylistId(targetPlaylist.id)
-    ) {
-      return checkedMembership.isIn;
-    }
-    return false;
-  }, [currentTrack, targetPlaylist, checkedMembership, membershipVersion]);
+    void membershipVersion;
+    void localPlaylistsVersion;
+    const isLocallyKnown =
+      currentTrack !== null && targetPlaylist !== null
+        ? isTrackKnownInPlaylist(currentTrack, targetPlaylist)
+        : false;
+    return resolveDefaultPlaylistMembership({
+      track: currentTrack,
+      playlist: targetPlaylist,
+      libraryStatus: libraryState.status,
+      loadedTracks: defaultPlaylistTracks,
+      checkedMembership,
+      isLocallyKnown,
+    });
+  }, [
+    checkedMembership,
+    currentTrack,
+    defaultPlaylistTracks,
+    libraryState.status,
+    localPlaylistsVersion,
+    membershipVersion,
+    targetPlaylist,
+  ]);
+
+  const hasLoadedTargetPlaylist =
+    targetPlaylist !== null
+    && defaultPlaylistTracks !== null
+    && barePlaylistId(defaultPlaylistTracks.playlistId) === barePlaylistId(targetPlaylist.id);
+  const isCheckingMembership =
+    !isCurrentTrackInPlaylist
+    && (checkingTrackId === currentTrack?.id
+      || (!hasLoadedTargetPlaylist && targetPlaylist !== null && loadingPlaylistId === targetPlaylist.id));
+
+  const currentTrackRef = useRef(currentTrack);
+  currentTrackRef.current = currentTrack;
+  const targetPlaylistRef = useRef(targetPlaylist);
+  targetPlaylistRef.current = targetPlaylist;
+  const isCurrentTrackInPlaylistRef = useRef(isCurrentTrackInPlaylist);
+  isCurrentTrackInPlaylistRef.current = isCurrentTrackInPlaylist;
 
   useEffect(() => {
-    if (!currentTrack || !targetPlaylist) return;
-    // Only YouTube tracks have a YouTube playlist membership to ask about.
-    if (isLocalPlaylist(targetPlaylist) || currentTrack.source !== "youtube") return;
-    if (isTrackKnownInPlaylist(currentTrack, targetPlaylist)) return;
+    return onPlaylistMembershipMutation((mutation) => {
+      setDefaultPlaylistTracks((prev) => applyMembershipMutationToLoadedTracks(prev, mutation));
+      setCheckedMembership((prev) => clearCheckedMembershipOnForget(prev, mutation));
+    });
+  }, []);
+
+  const targetPlaylistId = targetPlaylist?.id ?? null;
+  const targetPlaylistIsLocal = targetPlaylist ? isLocalPlaylist(targetPlaylist) : false;
+  const canQueryDefaultYouTubePlaylist =
+    targetPlaylistId !== null && !targetPlaylistIsLocal && canCheckRemote;
+
+  // Load the default playlist's tracks once per playlist/session — the same source of truth
+  // `addTrackToPlaylist` checks before returning "already-present".
+  useEffect(() => {
+    const playlist = targetPlaylistRef.current;
+    if (!playlist || !canQueryDefaultYouTubePlaylist) {
+      if (
+        !playlist
+        || targetPlaylistIsLocal
+        || libraryState.status === "signed-out"
+        || !hasLibrary
+      ) {
+        setDefaultPlaylistTracks(null);
+        setCheckedMembership(null);
+      }
+      setLoadingPlaylistId(null);
+      return;
+    }
 
     let active = true;
-    setCheckingTrackId(currentTrack.id);
+    setCheckedMembership(null);
+    setLoadingPlaylistId(playlist.id);
+    const applyTracks = (tracks: Track[]) => {
+      if (!active) return;
+      setDefaultPlaylistTracks((prev) => applyLoadedPlaylistTracks(prev, playlist.id, tracks));
+    };
 
     void libraryController
-      .getPlaylistIdsContainingTrack(currentTrack)
+      .getPlaylistTracks(playlist, applyTracks)
+      .then(applyTracks)
+      .catch((error: unknown) => {
+        logInternalError("TrackInfo.loadDefaultPlaylistTracks failed", error);
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingPlaylistId((prev) => (prev === playlist.id ? null : prev));
+        }
+      });
+
+    return () => {
+      active = false;
+      setLoadingPlaylistId((prev) => (prev === playlist.id ? null : prev));
+    };
+  }, [
+    targetPlaylistId,
+    targetPlaylistIsLocal,
+    canQueryDefaultYouTubePlaylist,
+    libraryState.status,
+    hasLibrary,
+    isSessionConfirmed,
+    activeAccountName,
+  ]);
+
+  const currentTrackId = currentTrack?.id ?? null;
+  const currentTrackSource = currentTrack?.source ?? null;
+
+  useEffect(() => {
+    const track = currentTrackRef.current;
+    const playlist = targetPlaylistRef.current;
+    if (!track || !playlist || !canQueryDefaultYouTubePlaylist) return;
+    if (currentTrackSource !== "youtube" || isCurrentTrackInPlaylistRef.current) return;
+
+    let active = true;
+    setCheckingTrackId(track.id);
+
+    void libraryController
+      .getPlaylistIdsContainingTrack(track)
       .then((ids) => {
         if (!active) return;
-        const targetBare = barePlaylistId(targetPlaylist.id);
+        const targetBare = barePlaylistId(playlist.id);
         const inPlaylist = ids.some((id) => barePlaylistId(id) === targetBare);
         setCheckedMembership({
-          trackId: currentTrack.id,
-          playlistId: targetPlaylist.id,
+          trackId: track.id,
+          playlistId: playlist.id,
           isIn: inPlaylist,
         });
         if (ids.length > 0) {
-          rememberTrackInPlaylists(currentTrack, ids);
+          rememberTrackInPlaylists(track, ids);
         }
       })
       .catch((error: unknown) => {
@@ -188,9 +305,16 @@ export function TrackInfo() {
 
     return () => {
       active = false;
-      setCheckingTrackId((prev) => (prev === currentTrack.id ? null : prev));
+      setCheckingTrackId((prev) => (prev === track.id ? null : prev));
     };
-  }, [currentTrack?.id, targetPlaylist?.id]);
+  }, [
+    currentTrackId,
+    currentTrackSource,
+    targetPlaylistId,
+    canQueryDefaultYouTubePlaylist,
+    isSessionConfirmed,
+    activeAccountName,
+  ]);
 
   /*
    * The stream panel is portalled, so collapsing the row does not unmount it. Close it with
@@ -261,18 +385,30 @@ export function TrackInfo() {
       return;
     }
 
+    const requestId = ++addRequestIdRef.current;
+    const trackToAdd = currentTrack;
     setIsAddingToPlaylist(true);
     try {
-      await addTrackToPlaylist(currentTrack, target);
-      setCheckedMembership({
-        trackId: currentTrack.id,
-        playlistId: target.id,
-        isIn: true,
-      });
+      await addTrackToPlaylist(trackToAdd, target);
+      if (
+        addRequestIdRef.current === requestId
+        && currentTrackRef.current?.id === trackToAdd.id
+        && isTrackKnownInPlaylist(trackToAdd, target)
+      ) {
+        setCheckedMembership({
+          trackId: trackToAdd.id,
+          playlistId: target.id,
+          isIn: true,
+        });
+      }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "Unable to add this song.", 4000);
+      if (addRequestIdRef.current === requestId) {
+        showToast(error instanceof Error ? error.message : "Unable to add this song.", 4000);
+      }
     } finally {
-      setIsAddingToPlaylist(false);
+      if (addRequestIdRef.current === requestId) {
+        setIsAddingToPlaylist(false);
+      }
     }
   };
 

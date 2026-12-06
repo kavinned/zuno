@@ -18,6 +18,34 @@ let cachedRaw: string | null = null;
 let cached: MembershipRecord = {};
 let membershipVersion = 0;
 
+export interface PlaylistMembershipMutation {
+  action: "remember" | "forget";
+  trackId: string;
+  playlistIds: string[];
+}
+
+type MembershipMutationListener = (mutation: PlaylistMembershipMutation) => void;
+const mutationListeners = new Set<MembershipMutationListener>();
+
+function emitMembershipMutation(mutation: PlaylistMembershipMutation): void {
+  for (const listener of mutationListeners) {
+    listener(mutation);
+  }
+}
+
+/**
+ * In-process mutation stream (`remember` / `forget`) for caches that keep per-playlist sets in
+ * memory; fires even on no-op writes or forgets of tracks absent from localStorage.
+ */
+export function onPlaylistMembershipMutation(
+  listener: MembershipMutationListener,
+): () => void {
+  mutationListeners.add(listener);
+  return () => {
+    mutationListeners.delete(listener);
+  };
+}
+
 function read(): MembershipRecord {
   if (typeof window === "undefined") return {};
   const raw = localStorage.getItem(STORAGE_KEY);
@@ -121,11 +149,12 @@ export function rememberTrackInPlaylist(track: Track, playlist: Playlist): void 
   const current = read();
   const existing = current[track.id] ?? [];
   const targetBare = barePlaylistId(playlist.id);
-  if (existing.some((id) => barePlaylistId(id) === targetBare)) return;
-
-  // Re-inserting the key moves it to the end, which is what keeps pruning oldest-first.
-  const { [track.id]: _dropped, ...rest } = current;
-  write({ ...rest, [track.id]: [...existing, playlist.id] });
+  if (!existing.some((id) => barePlaylistId(id) === targetBare)) {
+    // Re-inserting the key moves it to the end, which is what keeps pruning oldest-first.
+    const { [track.id]: _dropped, ...rest } = current;
+    write({ ...rest, [track.id]: [...existing, playlist.id] });
+  }
+  emitMembershipMutation({ action: "remember", trackId: track.id, playlistIds: [playlist.id] });
 }
 
 /** Records multiple confirmed playlist memberships at once for a track. */
@@ -143,10 +172,11 @@ export function rememberTrackInPlaylists(track: Track, playlistIds: string[]): v
       toAdd.push(id);
     }
   }
-  if (toAdd.length === 0) return;
-
-  const { [track.id]: _dropped, ...rest } = current;
-  write({ ...rest, [track.id]: [...existing, ...toAdd] });
+  if (toAdd.length > 0) {
+    const { [track.id]: _dropped, ...rest } = current;
+    write({ ...rest, [track.id]: [...existing, ...toAdd] });
+  }
+  emitMembershipMutation({ action: "remember", trackId: track.id, playlistIds });
 }
 
 /** Forgets a membership so removing a song from a playlist clears its tick. */
@@ -154,10 +184,16 @@ export function forgetTrackInPlaylist(track: Track, playlist: Playlist): void {
   const current = read();
   const existing = current[track.id];
   const targetBare = barePlaylistId(playlist.id);
-  if (!existing?.some((id) => barePlaylistId(id) === targetBare)) return;
+  if (existing?.some((id) => barePlaylistId(id) === targetBare)) {
+    write({
+      ...current,
+      [track.id]: existing.filter((id) => barePlaylistId(id) !== targetBare),
+    });
+  }
+  emitMembershipMutation({ action: "forget", trackId: track.id, playlistIds: [playlist.id] });
+}
 
-  write({
-    ...current,
-    [track.id]: existing.filter((id) => barePlaylistId(id) !== targetBare),
-  });
+/** Drops remembered YouTube memberships on sign-out or account switch so another channel's ticks never leak. */
+export function clearPlaylistMembership(): void {
+  write({});
 }

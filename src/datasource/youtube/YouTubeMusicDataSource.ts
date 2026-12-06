@@ -417,6 +417,41 @@ export function removeAccountOutcome(
   return newActiveCookie ? "switched" : "signed-out";
 }
 
+function normalizeYouTubePlaylistId(playlistId: string): string {
+  return playlistId.replace(/^VL/, "");
+}
+
+export function extractPlaylistIdsFromAddToPlaylist(data: unknown): string[] {
+  const ids = new Set<string>();
+  const seen = new WeakSet<object>();
+  const visit = (value: unknown) => {
+    if (!value || typeof value !== "object" || seen.has(value)) return;
+    seen.add(value);
+
+    const rawOption = (value as { playlistAddToOptionRenderer?: unknown }).playlistAddToOptionRenderer;
+    const target = (rawOption && typeof rawOption === "object") ? rawOption : value;
+
+    const raw = target as {
+      playlistId?: string;
+      playlist_id?: string;
+      containsSelectedVideos?: string;
+      contains_selected_videos?: string;
+    };
+
+    const playlistId = raw.playlistId ?? raw.playlist_id;
+    const contains = raw.containsSelectedVideos ?? raw.contains_selected_videos;
+
+    // "ALL" for a single song means it is in there; "SOME" only arises for a selection.
+    if (playlistId && (contains === "ALL" || contains === "SOME")) {
+      ids.add(normalizeYouTubePlaylistId(playlistId));
+    }
+
+    for (const child of Object.values(value)) visit(child);
+  };
+  visit(data);
+  return [...ids];
+}
+
 const BROWSE_ITEM_TYPES = new Set(["song", "video", "album", "playlist", "artist"]);
 /*
  * v6: v5 snapshots were capped at the first page of each section, so they are discarded rather
@@ -673,10 +708,12 @@ export class YouTubeMusicDataSource extends DataSource {
       // No player needed: this client only enumerates accounts and resolves like endpoints,
       // neither of which touches stream URLs, and retrieving it downloads the player script.
       const promise = (async () => {
-        return Innertube.create({
+        const client = await Innertube.create({
           ...this.getSessionOptions(false),
           client_type: ClientType.WEB,
         });
+        this.applyDelegationContext(client);
+        return client;
       })();
       promise.catch(() => {
         if (this.webClientPromise === promise) this.webClientPromise = null;
@@ -1492,7 +1529,7 @@ export class YouTubeMusicDataSource extends DataSource {
   }
 
   private normalizePlaylistId(playlistId: string): string {
-    return playlistId.replace(/^VL/, "");
+    return normalizeYouTubePlaylistId(playlistId);
   }
 
   private getPlaylistBrowseIds(playlistId: string): string[] {
@@ -4422,35 +4459,13 @@ export class YouTubeMusicDataSource extends DataSource {
     const response = await client.actions.execute("/playlist/get_add_to_playlist", {
       videoIds: [track.id],
       excludeWatchLater: true,
-    }) as { data?: unknown };
+    }) as { success?: boolean; status_code?: number; data?: unknown };
 
-    const ids: string[] = [];
-    const seen = new WeakSet<object>();
-    const visit = (value: unknown) => {
-      if (!value || typeof value !== "object" || seen.has(value)) return;
-      seen.add(value);
+    if (response.success === false) {
+      throw new Error(`get_add_to_playlist returned HTTP ${response.status_code ?? "unknown"}.`);
+    }
 
-      const rawOption = (value as { playlistAddToOptionRenderer?: unknown }).playlistAddToOptionRenderer;
-      const target = (rawOption && typeof rawOption === "object") ? rawOption : value;
-
-      const raw = target as {
-        playlistId?: string;
-        playlist_id?: string;
-        containsSelectedVideos?: string;
-        contains_selected_videos?: string;
-      };
-
-      const playlistId = raw.playlistId ?? raw.playlist_id;
-      const contains = raw.containsSelectedVideos ?? raw.contains_selected_videos;
-
-      // "ALL" for a single song means it is in there; "SOME" only arises for a selection.
-      if (playlistId && contains && contains !== "NONE") {
-        ids.push(this.normalizePlaylistId(playlistId));
-      }
-
-      for (const child of Object.values(value)) visit(child);
-    };
-    visit(response.data);
+    const ids = extractPlaylistIdsFromAddToPlaylist(response.data);
 
     logInternalInfo("YouTubeMusicDataSource.getPlaylistIdsContainingTrack", {
       trackId: track.id,

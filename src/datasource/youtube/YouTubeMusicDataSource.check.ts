@@ -7,6 +7,7 @@ export {};
 
 import {
   artistFromSubtitle,
+  extractPlaylistIdsFromAddToPlaylist,
   removeAccountOutcome,
   trackAlbumFromItem,
 } from "./YouTubeMusicDataSource";
@@ -102,3 +103,25 @@ check(
 );
 
 console.log("YouTubeMusicDataSource.trackAlbumFromItem: ok");
+
+const addToPlaylistData = {
+  contents: [
+    {
+      addToPlaylistRenderer: {
+        playlists: [
+          { playlistAddToOptionRenderer: { playlistId: "VLPL1", containsSelectedVideos: "ALL" } },
+          { playlistAddToOptionRenderer: { playlistId: "PL2", containsSelectedVideos: "NONE" } },
+          { playlistAddToOptionRenderer: { playlist_id: "PL3", contains_selected_videos: "SOME" } },
+          { playlistAddToOptionRenderer: { playlistId: "PL4", containsSelectedVideos: "UNKNOWN" } },
+        ],
+      },
+    },
+  ],
+};
+
+check(
+  JSON.stringify(extractPlaylistIdsFromAddToPlaylist(addToPlaylistData)) === JSON.stringify(["PL1", "PL3"]),
+  "extracts deduplicated normalized playlist ids for ALL/SOME and skips NONE/UNKNOWN",
+);
+
+console.log("YouTubeMusicDataSource.extractPlaylistIdsFromAddToPlaylist: ok");

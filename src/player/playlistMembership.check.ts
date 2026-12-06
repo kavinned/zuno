@@ -98,4 +98,35 @@ equal(isTrackKnownInPlaylist(localTrack("C:/Music/Rock/song1.mp3"), localPlaylis
 equal(isTrackKnownInPlaylist(localTrack("C:\\Music\\Rock\\song2.mp3"), localPlaylist(["C:/Music/Rock"])), true);
 equal(isTrackKnownInPlaylist(localTrack("C:/Music/Pop/song3.mp3"), localPlaylist(["C:/Music/Rock"])), false);
 
+// Membership mutation stream fires on remember (including repeats) and on forget — even when
+// the track was not in localStorage (e.g. membership came from an in-memory playlist track set).
+const { clearPlaylistMembership, onPlaylistMembershipMutation } = await import(
+  "./playlistMembership.ts"
+);
+const events: Array<{ action: string; trackId: string; playlistIds: string[] }> = [];
+const unsubscribe = onPlaylistMembershipMutation((mutation) => {
+  events.push(mutation);
+});
+
+rememberTrackInPlaylist(track("sub-1"), playlist("VLPL42"));
+rememberTrackInPlaylists(track("sub-2"), ["PL1", "VLPL2"]);
+rememberTrackInPlaylists(track("sub-2"), ["PL1"]);
+forgetTrackInPlaylist(track("never-in-storage"), playlist("VLPL42"));
+forgetTrackInPlaylist(track("sub-1"), playlist("PL42"));
+unsubscribe();
+rememberTrackInPlaylist(track("sub-3"), playlist("PL99"));
+
+deepEqual(events, [
+  { action: "remember", trackId: "sub-1", playlistIds: ["VLPL42"] },
+  { action: "remember", trackId: "sub-2", playlistIds: ["PL1", "VLPL2"] },
+  { action: "remember", trackId: "sub-2", playlistIds: ["PL1"] },
+  { action: "forget", trackId: "never-in-storage", playlistIds: ["VLPL42"] },
+  { action: "forget", trackId: "sub-1", playlistIds: ["PL42"] },
+]);
+
+// Clearing membership wipes remembered YouTube entries on sign-out / account switch.
+clearPlaylistMembership();
+equal(isTrackKnownInPlaylist(track("sub-2"), playlist("PL1")), false);
+equal(isTrackKnownInPlaylist(track("sub-3"), playlist("PL99")), false);
+
 console.log("playlistMembership: ok");

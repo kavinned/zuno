@@ -115,7 +115,7 @@ function writeLocalPlaylists(playlists: LocalPlaylist[]): void {
   void setAppSetting(STORAGE_KEY, playlists);
   cachedRaw = raw;
   cachedPlaylists = playlists;
-  listeners.forEach((listener) => listener());
+  notifyListeners();
 }
 
 function normalizeStoredTrack(value: unknown): Track | null {
@@ -178,7 +178,7 @@ function writeLocalPlaylistTracks(playlistTracks: Record<string, Track[]>): void
   void setAppSetting(LOCAL_PLAYLIST_TRACKS_STORAGE_KEY, playlistTracks);
   cachedPlaylistTracksRaw = raw;
   cachedPlaylistTracks = playlistTracks;
-  listeners.forEach((listener) => listener());
+  notifyListeners();
 }
 
 function readTrackOrder(): Record<string, string[]> {
@@ -215,7 +215,18 @@ function writeTrackOrder(order: Record<string, string[]>): void {
   void setAppSetting(LOCAL_PLAYLIST_TRACK_ORDER_KEY, order);
   cachedTrackOrderRaw = raw;
   cachedTrackOrder = order;
+  notifyListeners();
+}
+
+function notifyListeners(): void {
+  localPlaylistsVersion += 1;
   listeners.forEach((listener) => listener());
+}
+
+let localPlaylistsVersion = 0;
+
+export function getLocalPlaylistsVersion(): number {
+  return localPlaylistsVersion;
 }
 
 export function subscribeToLocalPlaylists(listener: () => void): () => void {
@@ -310,7 +321,7 @@ function hydrateLocalPlaylistStorage(): void {
   ]).then((results) => {
     if (!results.some(Boolean)) return;
     refreshLocalPlaylistCaches();
-    listeners.forEach((listener) => listener());
+    notifyListeners();
   });
 }
 
@@ -442,7 +453,7 @@ export function notifyLocalPlaylistsChanged(): void {
   // Dropping the cache is what makes the next read hit disk instead of returning stale items.
   cachedRaw = null;
   cachedPlaylistItemsRaw = null;
-  listeners.forEach((listener) => listener());
+  notifyListeners();
 }
 
 export function syncLocalAudioWatcher(): void {

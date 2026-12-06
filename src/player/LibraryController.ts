@@ -27,7 +27,7 @@ import { logInternalError, logInternalInfo } from "../internal/logging";
 import { getInvokeErrorMessage } from "../internal/appSettings";
 import { isOnline } from "../internal/connectivity";
 import { getAppSetting, setAppSetting } from "../internal/appSettings";
-import { forgetTrackInPlaylist, rememberTrackInPlaylist } from "./playlistMembership";
+import { clearPlaylistMembership, forgetTrackInPlaylist, rememberTrackInPlaylist } from "./playlistMembership";
 import {
   addLocalPlaylistPath,
   addLocalTrackToPlaylist,
@@ -375,6 +375,7 @@ export class LibraryController {
   async signOut(): Promise<void> {
     try {
       const fellBackToAnotherAccount = await this.dataSource.signOut?.() ?? false;
+      clearPlaylistMembership();
       if (fellBackToAnotherAccount) {
         this.setState({ status: "loading", library: null, authPrompt: null, error: null, sessionConfirmedAt: null });
         await this.refresh();
@@ -416,6 +417,7 @@ export class LibraryController {
     this.setAuthStage("session");
     try {
       await this.dataSource.selectAccount(id);
+      clearPlaylistMembership();
       this.setState({ status: "loading", library: null, authPrompt: null, error: null });
       // One attempt, unlike sign-in: the session is already established, so a partial library
       // here is a real failure rather than YouTube still catching up with a new login.
@@ -443,6 +445,7 @@ export class LibraryController {
     this.setAuthStage("session");
     try {
       await this.dataSource.switchGoogleAccount(id);
+      clearPlaylistMembership();
       this.setState({ status: "loading", library: null, authPrompt: null, error: null, sessionConfirmedAt: null });
       this.setAuthStage("library");
       await this.refresh();
@@ -463,6 +466,7 @@ export class LibraryController {
     try {
       const outcome = await this.dataSource.removeGoogleAccount(id);
       if (outcome === "unchanged") return;
+      clearPlaylistMembership();
       if (outcome === "signed-out") {
         this.setState({
           status: "signed-out",
@@ -733,7 +737,13 @@ export class LibraryController {
     // A composite addon id is not a YouTube video id; asking YouTube about it is meaningless.
     if (track.source !== "youtube") return [];
     if (!this.dataSource.getPlaylistIdsContainingTrack) return [];
-    if (this.state.status === "signed-out") return [];
+    if (
+      this.state.status === "signed-out"
+      || this.state.status === "restoring"
+      || this.state.status === "authorizing"
+    ) {
+      return [];
+    }
     return this.dataSource.getPlaylistIdsContainingTrack(track);
   }
 
