@@ -58,6 +58,7 @@ import {
   type LoadedDefaultPlaylistTracks,
 } from "../../../player/defaultPlaylistMembership";
 import { logInternalError } from "../../../internal/logging";
+import { onClearCache } from "../../../internal/cache";
 import { setLosslessOptOut } from "../../../internal/losslessOptOut";
 import type { Playlist, Track } from "../../../datasource/types";
 
@@ -92,6 +93,7 @@ export function TrackInfo() {
   const [isAddingToPlaylist, setIsAddingToPlaylist] = useState(false);
   const [checkingTrackId, setCheckingTrackId] = useState<string | null>(null);
   const [loadingPlaylistId, setLoadingPlaylistId] = useState<string | null>(null);
+  const [cacheClearNonce, setCacheClearNonce] = useState(0);
   const addRequestIdRef = useRef(0);
 
   const localPlaylists = useSyncExternalStore(
@@ -204,10 +206,19 @@ export function TrackInfo() {
   isCurrentTrackInPlaylistRef.current = isCurrentTrackInPlaylist;
 
   useEffect(() => {
-    return onPlaylistMembershipMutation((mutation) => {
+    const offMutation = onPlaylistMembershipMutation((mutation) => {
       setDefaultPlaylistTracks((prev) => applyMembershipMutationToLoadedTracks(prev, mutation));
       setCheckedMembership((prev) => clearCheckedMembershipOnForget(prev, mutation));
     });
+    const offClearCache = onClearCache(() => {
+      setDefaultPlaylistTracks(null);
+      setCheckedMembership(null);
+      setCacheClearNonce((nonce) => nonce + 1);
+    });
+    return () => {
+      offMutation();
+      offClearCache();
+    };
   }, []);
 
   const targetPlaylistId = targetPlaylist?.id ?? null;
@@ -265,6 +276,7 @@ export function TrackInfo() {
     hasLibrary,
     isSessionConfirmed,
     activeAccountName,
+    cacheClearNonce,
   ]);
 
   const currentTrackId = currentTrack?.id ?? null;
@@ -314,6 +326,7 @@ export function TrackInfo() {
     canQueryDefaultYouTubePlaylist,
     isSessionConfirmed,
     activeAccountName,
+    cacheClearNonce,
   ]);
 
   /*

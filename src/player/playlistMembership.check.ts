@@ -98,6 +98,35 @@ equal(isTrackKnownInPlaylist(localTrack("C:/Music/Rock/song1.mp3"), localPlaylis
 equal(isTrackKnownInPlaylist(localTrack("C:\\Music\\Rock\\song2.mp3"), localPlaylist(["C:/Music/Rock"])), true);
 equal(isTrackKnownInPlaylist(localTrack("C:/Music/Pop/song3.mp3"), localPlaylist(["C:/Music/Rock"])), false);
 
+// Excluded track inside a local playlist's folder must report false so it can be re-added.
+store.set(
+  "ytc-local-playlists-v1",
+  JSON.stringify([
+    {
+      id: "local-playlist:lp-excluded",
+      name: "Rock",
+      paths: ["C:/Music/Rock"],
+      excludedPaths: ["C:\\Music\\Rock\\removed.mp3"],
+    },
+  ]),
+);
+const excludedLocalPlaylist = {
+  id: "local-playlist:lp-excluded",
+  kind: "local",
+  title: "Rock",
+  localPaths: ["C:/Music/Rock"],
+} as never;
+equal(
+  isTrackKnownInPlaylist(localTrack("C:/Music/Rock/removed.mp3"), excludedLocalPlaylist),
+  false,
+  "excluded track in folder is not treated as member",
+);
+equal(
+  isTrackKnownInPlaylist(localTrack("C:/Music/Rock/kept.mp3"), excludedLocalPlaylist),
+  true,
+  "non-excluded track in same folder remains member",
+);
+
 // Membership mutation stream fires on remember (including repeats) and on forget — even when
 // the track was not in localStorage (e.g. membership came from an in-memory playlist track set).
 const { clearPlaylistMembership, onPlaylistMembershipMutation } = await import(
@@ -128,5 +157,12 @@ deepEqual(events, [
 clearPlaylistMembership();
 equal(isTrackKnownInPlaylist(track("sub-2"), playlist("PL1")), false);
 equal(isTrackKnownInPlaylist(track("sub-3"), playlist("PL99")), false);
+
+// Settings -> Clear Cache clears remembered YouTube memberships via onClearCache.
+const { clearCache } = await import("../internal/cache.ts");
+rememberTrackInPlaylist(track("clear-cache-track"), playlist("PL50"));
+equal(isTrackKnownInPlaylist(track("clear-cache-track"), playlist("PL50")), true);
+await clearCache().catch(() => {});
+equal(isTrackKnownInPlaylist(track("clear-cache-track"), playlist("PL50")), false);
 
 console.log("playlistMembership: ok");

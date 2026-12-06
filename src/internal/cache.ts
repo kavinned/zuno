@@ -60,16 +60,21 @@ export function onClearCache(listener: () => void): () => void {
   };
 }
 
-export function clearCache(): Promise<CacheStats> {
+export async function clearCache(): Promise<CacheStats> {
   // The in-memory artwork map holds object URLs; clearing the on-disk cache without it
   // would leave the UI serving blobs the user just asked to delete.
   clearArtworkCache();
-  for (const listener of clearListeners) {
-    try {
-      listener();
-    } catch {
-      // Best-effort cleanup
+  try {
+    return await invoke<CacheStats>("cache_clear");
+  } finally {
+    // Notify listeners only after disk wipe completes so subscribers that immediately re-read
+    // cannot race ahead of `cache_clear` and observe pre-clear entries.
+    for (const listener of clearListeners) {
+      try {
+        listener();
+      } catch {
+        // Best-effort cleanup
+      }
     }
   }
-  return invoke<CacheStats>("cache_clear");
 }

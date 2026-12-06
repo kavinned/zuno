@@ -27,13 +27,17 @@ import { logInternalError, logInternalInfo } from "../internal/logging";
 import { getInvokeErrorMessage } from "../internal/appSettings";
 import { isOnline } from "../internal/connectivity";
 import { getAppSetting, setAppSetting } from "../internal/appSettings";
-import { clearPlaylistMembership, forgetTrackInPlaylist, rememberTrackInPlaylist } from "./playlistMembership";
+import {
+  clearPlaylistMembership,
+  forgetTrackInPlaylist,
+  isTrackKnownInPlaylist,
+  rememberTrackInPlaylist,
+} from "./playlistMembership";
 import {
   addLocalPlaylistPath,
   addLocalTrackToPlaylist,
   createLocalPlaylist,
   deleteLocalPlaylist,
-  getLocalPlaylist,
   localPlaylistToPlaylist,
   renameLocalPlaylist,
   reorderLocalPlaylistTracks,
@@ -762,8 +766,7 @@ export class LibraryController {
         if (!track.localPath) {
           throw new Error("This song has no file on disk to add.");
         }
-        const paths = getLocalPlaylist(playlist.id)?.paths ?? [];
-        if (paths.includes(track.localPath)) return "already-present";
+        if (isTrackKnownInPlaylist(track, playlist)) return "already-present";
         addLocalPlaylistPath(playlist.id, track.localPath);
         return "added";
       }

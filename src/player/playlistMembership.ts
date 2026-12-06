@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { Playlist, Track } from "../datasource/types";
+import { onClearCache } from "../internal/cache";
 import { getLocalPlaylist, getLocalTracksForPlaylist, isLocalPlaylist } from "./localPlaylists";
 
 const STORAGE_KEY = "ytc-playlist-membership-v1";
@@ -123,8 +124,15 @@ export function barePlaylistId(playlistId: string): string {
 export function isTrackKnownInPlaylist(track: Track, playlist: Playlist): boolean {
   if (isLocalPlaylist(playlist)) {
     if (!track.localPath) return false;
-    const paths = playlist.localPaths ?? getLocalPlaylist(playlist.id)?.paths ?? [];
+    const localPlaylist = getLocalPlaylist(playlist.id);
     const normalizedTrackPath = track.localPath.replace(/\\/g, "/").toLowerCase();
+    const excludedPaths = localPlaylist?.excludedPaths ?? [];
+    if (
+      excludedPaths.some((p) => p.replace(/\\/g, "/").toLowerCase() === normalizedTrackPath)
+    ) {
+      return false;
+    }
+    const paths = playlist.localPaths ?? localPlaylist?.paths ?? [];
     return paths.some((p) => {
       const normalizedFolder = p.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
       return (
@@ -193,7 +201,9 @@ export function forgetTrackInPlaylist(track: Track, playlist: Playlist): void {
   emitMembershipMutation({ action: "forget", trackId: track.id, playlistIds: [playlist.id] });
 }
 
-/** Drops remembered YouTube memberships on sign-out or account switch so another channel's ticks never leak. */
+/** Drops remembered YouTube memberships on sign-out, account switch, or Clear Cache. */
 export function clearPlaylistMembership(): void {
   write({});
 }
+
+onClearCache(clearPlaylistMembership);

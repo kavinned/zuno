@@ -12,9 +12,17 @@ import { Window } from "@tauri-apps/api/window";
 import { ClientType, Innertube, Platform, Types, YTNodes } from "youtubei.js";
 import { getAppSetting, removeAppSetting, setAppSetting } from "../../internal/appSettings";
 import { createSerialQueue } from "../../internal/asyncQueue";
-import { clearCache, getCachedJson, setCachedJson } from "../../internal/cache";
+import { clearCache, getCachedJson, onClearCache, setCachedJson } from "../../internal/cache";
 import { logInternalDebug, logInternalError, logInternalInfo, logInternalWarn } from "../../internal/logging";
 import { mintPoToken, warmPoToken } from "./poToken";
+import {
+  type PlaylistTrackCacheEntry,
+  createPlaylistTrackCacheEntry,
+  mergePlaylistTrackCacheEntry,
+  parsePlaylistTrackCacheEntry,
+  removeTrackFromCacheEntry,
+  shouldRefreshPlaylistCache,
+} from "./playlistTrackCache";
 import { AuthExpiredError, DataSource, type StreamData } from "../DataSource";
 import type {
   AccountOption,
@@ -498,7 +506,9 @@ const ARTIST_CACHE_VERSION = "v10";
 const ARTIST_REFRESH_COOLDOWN_MS = 60_000;
 const ARTIST_SUBSCRIPTION_OVERRIDE_MS = 60_000;
 const PLAYLIST_PAGE_SESSION_TTL_MS = 10 * 60_000;
-const PLAYLIST_TRACK_CACHE_VERSION = "v7";
+// v8: stores { tracks, complete, fetchedAt } so partial page loads and failed continuations
+// never overwrite or masquerade as a complete playlist.
+const PLAYLIST_TRACK_CACHE_VERSION = "v8";
 /** How long a click waits for an addon match before YouTube wins. */
 const SUBSTITUTION_BUDGET_MS = 3000;
 /**
@@ -554,7 +564,11 @@ export class YouTubeMusicDataSource extends DataSource {
   private preferredAccountKeyCache: string | null | undefined;
   private libraryRefreshPromise: Promise<LibrarySnapshot> | null = null;
   private readonly albumRefreshPromises = new Map<string, Promise<Track[]>>();
-  private readonly playlistRefreshPromises = new Map<string, Promise<Track[]>>();
+  private readonly playlistRefreshPromises = new Map<string, Promise<{ tracks: Track[]; complete: boolean }>>();
+  /** Incremented on cache clear so in-flight playlist refreshes cannot repopulate wiped disk entries. */
+  private cacheEpoch = 0;
+  /** Per-playlist mutation counter so stale background refreshes never clobber newer add/remove writes. */
+  private readonly playlistCacheGeneration = new Map<string, number>();
   private readonly playlistPageSessions = new Map<string, PlaylistPageSession>();
   private readonly trackRefreshPromises = new Map<string, Promise<Track>>();
   private readonly searchRefreshPromises = new Map<string, Promise<Track[]>>();
@@ -573,6 +587,12 @@ export class YouTubeMusicDataSource extends DataSource {
   ) {
     super();
     this.addons = addons;
+    onClearCache(() => {
+      this.cacheEpoch += 1;
+      this.playlistRefreshPromises.clear();
+      this.playlistPageSessions.clear();
+      this.playlistCacheGeneration.clear();
+    });
     this.setupJavaScriptEvaluator();
   }
 
@@ -2169,11 +2189,15 @@ export class YouTubeMusicDataSource extends DataSource {
     return items;
   }
 
-  private async collectAllTracks(client: Innertube, initialResponse: unknown): Promise<Track[]> {
+  private async collectAllTracks(
+    client: Innertube,
+    initialResponse: unknown,
+  ): Promise<{ tracks: Track[]; complete: boolean }> {
     const items: MusicItem[] = [];
     const seenContinuations = new Set<string>();
     let response = initialResponse;
     let pageCount = 0;
+    let complete = true;
 
     while (true) {
       items.push(...this.collectMusicItems(response, new Set(["song", "video"])));
@@ -2182,6 +2206,7 @@ export class YouTubeMusicDataSource extends DataSource {
       const continuation = this.getMusicContinuation(client, response);
       if (!continuation) break;
       if (seenContinuations.has(continuation.key)) {
+        complete = false;
         logInternalWarn("YouTubeMusicDataSource.collectAllTracks repeated continuation", {
           pageCount,
           continuationKey: continuation.key,
@@ -2201,8 +2226,9 @@ export class YouTubeMusicDataSource extends DataSource {
     logInternalInfo("YouTubeMusicDataSource.collectAllTracks complete", {
       pageCount,
       trackCount: tracks.length,
+      complete,
     });
-    return tracks;
+    return { tracks, complete };
   }
 
   private async collectAllAlbumTracks(client: Innertube, initialResponse: unknown, album: Album): Promise<Track[]> {
@@ -2243,10 +2269,14 @@ export class YouTubeMusicDataSource extends DataSource {
     return tracks;
   }
 
-  private async collectPlaylistTracks(client: Innertube, playlistId: string): Promise<Track[]> {
+  private async collectPlaylistTracks(
+    client: Innertube,
+    playlistId: string,
+  ): Promise<{ tracks: Track[]; complete: boolean }> {
     const browseId = playlistId.startsWith("VL") ? playlistId : `VL${playlistId}`;
     let page = await this.executeMusicBrowse(client, { browseId });
     let pageCount = 0;
+    let complete = true;
     const items: MusicItem[] = [];
     const seenContinuations = new Set<string>();
 
@@ -2258,6 +2288,7 @@ export class YouTubeMusicDataSource extends DataSource {
       const continuation = this.getMusicContinuation(client, page);
       if (!continuation) break;
       if (seenContinuations.has(continuation.key)) {
+        complete = false;
         logInternalWarn("YouTubeMusicDataSource.collectPlaylistTracks repeated page", {
           playlistId,
           pageCount,
@@ -2270,6 +2301,7 @@ export class YouTubeMusicDataSource extends DataSource {
       try {
         page = await continuation.load();
       } catch (error) {
+        complete = false;
         // Keep the pages already read: a long playlist that loses one request mid-walk is
         // still mostly here, and throwing would fail the whole library sync over it.
         logInternalWarn("YouTubeMusicDataSource.collectPlaylistTracks continuation failed", {
@@ -2291,8 +2323,9 @@ export class YouTubeMusicDataSource extends DataSource {
       browseId,
       pageCount,
       trackCount: tracks.length,
+      complete,
     });
-    return tracks;
+    return { tracks, complete };
   }
 
   private async waitForPlaylistEmptyRetry(attempt: number): Promise<void> {
@@ -2305,12 +2338,12 @@ export class YouTubeMusicDataSource extends DataSource {
     client: Innertube,
     playlistId: string,
     source: string,
-  ): Promise<Track[]> {
+  ): Promise<{ tracks: Track[]; complete: boolean }> {
     for (let attempt = 0; attempt < PLAYLIST_EMPTY_RETRY_DELAYS_MS.length; attempt += 1) {
       await this.waitForPlaylistEmptyRetry(attempt);
 
-      const tracks = await this.collectPlaylistTracks(client, playlistId);
-      if (tracks.length > 0) return tracks;
+      const collected = await this.collectPlaylistTracks(client, playlistId);
+      if (collected.tracks.length > 0) return collected;
 
       const browseId = playlistId.startsWith("VL") ? playlistId : `VL${playlistId}`;
       logInternalWarn("YouTubeMusicDataSource.collectPlaylistTracksWithEmptyRetries retrying empty response", {
@@ -2321,11 +2354,11 @@ export class YouTubeMusicDataSource extends DataSource {
       });
 
       const response = await this.executeMusicBrowse(client, { browseId });
-      const fallbackTracks = await this.collectAllTracks(client, response);
-      if (fallbackTracks.length > 0) return fallbackTracks;
+      const fallback = await this.collectAllTracks(client, response);
+      if (fallback.tracks.length > 0) return fallback;
     }
 
-    return [];
+    return { tracks: [], complete: true };
   }
 
   private createPlaylistPageKey(playlistId: string): string {
@@ -2361,13 +2394,25 @@ export class YouTubeMusicDataSource extends DataSource {
     return `youtube-music:playlist-tracks:${PLAYLIST_TRACK_CACHE_VERSION}:${this.editablePlaylistId(playlistId)}`;
   }
 
-  private async cachePlaylistTracks(playlistId: string, tracks: Track[]): Promise<Track[]> {
+  private async readPlaylistTrackCache(playlistId: string): Promise<PlaylistTrackCacheEntry | null> {
+    const cacheKey = this.getPlaylistTrackCacheKey(playlistId);
+    return parsePlaylistTrackCacheEntry(await getCachedJson<unknown>(cacheKey));
+  }
+
+  private async cachePlaylistTracks(
+    playlistId: string,
+    tracks: Track[],
+    options: { complete?: boolean; replaceOnComplete?: boolean } = {},
+  ): Promise<Track[]> {
     if (tracks.length === 0) return tracks;
     const cacheKey = this.getPlaylistTrackCacheKey(playlistId);
-    const cached = await getCachedJson<Track[]>(cacheKey);
-    const merged = this.uniqueById([...(cached ?? []), ...tracks]);
+    const existing = await this.readPlaylistTrackCache(playlistId);
+    const merged = mergePlaylistTrackCacheEntry(existing, tracks, {
+      complete: options.complete ?? false,
+      replaceOnComplete: options.replaceOnComplete ?? false,
+    });
     await setCachedJson(cacheKey, merged);
-    return merged;
+    return merged.tracks;
   }
 
   private getAlbumHeaderArtwork(response: unknown): string | undefined {
@@ -2564,8 +2609,9 @@ export class YouTubeMusicDataSource extends DataSource {
   private async getLikedSongs(client: Innertube): Promise<{
     playlist: Playlist;
     tracks: Track[];
+    complete: boolean;
   }> {
-    const tracks = await this.collectPlaylistTracks(client, LIKED_SONGS_PLAYLIST_ID);
+    const { tracks, complete } = await this.collectPlaylistTracks(client, LIKED_SONGS_PLAYLIST_ID);
 
     return {
       playlist: {
@@ -2575,6 +2621,7 @@ export class YouTubeMusicDataSource extends DataSource {
         kind: "liked-songs",
       },
       tracks,
+      complete,
     };
   }
 
@@ -3546,7 +3593,10 @@ export class YouTubeMusicDataSource extends DataSource {
       ...librarySongs.flatMap((track) => track.artists ?? []),
     ]);
     const historyMessages = this.getResponseMessages(historyResponse);
-    await this.cachePlaylistTracks(LIKED_SONGS_PLAYLIST_ID, likedSongsResult.tracks);
+    await this.cachePlaylistTracks(LIKED_SONGS_PLAYLIST_ID, likedSongsResult.tracks, {
+      complete: likedSongsResult.complete,
+      replaceOnComplete: likedSongsResult.complete,
+    });
 
     if (libraryMessages.length > 0 && albums.length === 0) {
       throw new YouTubeMusicAuthError(
@@ -4188,22 +4238,24 @@ export class YouTubeMusicDataSource extends DataSource {
 
   async getPlaylistTracks(playlist: Playlist, onUpdate?: (tracks: Track[]) => void): Promise<Track[]> {
     const cacheKey = this.getPlaylistTrackCacheKey(playlist.id);
-    const cached = await getCachedJson<Track[]>(cacheKey);
+    const cached = await this.readPlaylistTrackCache(playlist.id);
 
-    if (cached?.length) {
-      globalThis.setTimeout(() => {
-        void this.refreshPlaylistTracks(playlist, cacheKey)
-          .then(({ changed, value }) => {
-            if (changed) onUpdate?.(value);
-          })
-          .catch((error) => {
-            logInternalWarn("YouTubeMusicDataSource.getPlaylistTracks background refresh failed", {
-              playlistId: playlist.id,
-              error: error instanceof Error ? error.message : String(error),
+    if (cached?.tracks.length) {
+      if (shouldRefreshPlaylistCache(cached)) {
+        globalThis.setTimeout(() => {
+          void this.refreshPlaylistTracks(playlist, cacheKey)
+            .then(({ changed, value }) => {
+              if (changed) onUpdate?.(value);
+            })
+            .catch((error) => {
+              logInternalWarn("YouTubeMusicDataSource.getPlaylistTracks background refresh failed", {
+                playlistId: playlist.id,
+                error: error instanceof Error ? error.message : String(error),
+              });
             });
-          });
-      }, 0);
-      return cached;
+        }, 0);
+      }
+      return cached.tracks;
     }
 
     if (cached) {
@@ -4222,9 +4274,8 @@ export class YouTubeMusicDataSource extends DataSource {
   ): Promise<TrackPage> {
     this.pruneExpiredPlaylistPageSessions();
 
-    const cachedTracks = pageKey
-      ? null
-      : await getCachedJson<Track[]>(this.getPlaylistTrackCacheKey(playlist.id));
+    const cachedEntry = pageKey ? null : await this.readPlaylistTrackCache(playlist.id);
+    const cachedTracks = cachedEntry?.tracks ?? null;
     if (cachedTracks?.length) {
       onUpdate?.({ tracks: cachedTracks, hasMore: false });
     }
@@ -4234,6 +4285,7 @@ export class YouTubeMusicDataSource extends DataSource {
     let seenTrackIds = new Set<string>();
     let tracks: Track[] = [];
 
+    let cachedInBranch = false;
     if (pageKey) {
       const session = this.playlistPageSessions.get(pageKey);
       if (!session || session.playlistId !== playlist.id) {
@@ -4267,12 +4319,24 @@ export class YouTubeMusicDataSource extends DataSource {
       }
     } else {
       page = await client.music.getPlaylist(playlist.id) as YouTubeMusicPlaylistPage;
-      if (cachedTracks?.length) {
+      if (!page.has_continuation) {
+        // Single-page playlist: this response is authoritative, so replace the cache wholesale
+        // to drop any tracks removed externally rather than merging onto stale cache entries.
+        const pageTracks = this.collectParsedPlaylistPageTracks(page, new Set());
+        if (pageTracks.length > 0) {
+          tracks = await this.cachePlaylistTracks(playlist.id, pageTracks, {
+            complete: true,
+            replaceOnComplete: true,
+          });
+          cachedInBranch = true;
+        }
+      } else if (cachedTracks?.length) {
         seenTrackIds = new Set(cachedTracks.map((track) => track.id));
         const freshTracks = this.collectParsedPlaylistPageTracks(page, seenTrackIds);
         tracks = freshTracks.length > 0
-          ? await this.cachePlaylistTracks(playlist.id, freshTracks)
+          ? await this.cachePlaylistTracks(playlist.id, freshTracks, { complete: false })
           : cachedTracks;
+        cachedInBranch = freshTracks.length > 0;
         seenTrackIds = new Set(tracks.map((track) => track.id));
       } else {
         tracks = this.collectParsedPlaylistPageTracks(page, seenTrackIds);
@@ -4282,20 +4346,23 @@ export class YouTubeMusicDataSource extends DataSource {
         logInternalWarn("YouTubeMusicDataSource.getPlaylistTrackPage verifying empty first page", {
           playlistId: playlist.id,
         });
-        const fallbackTracks = await this.collectPlaylistTracksWithEmptyRetries(
+        const fallback = await this.collectPlaylistTracksWithEmptyRetries(
           client,
           playlist.id,
           "paged-first-load",
         );
-        if (fallbackTracks.length > 0) {
-          const cachedFallbackTracks = await this.cachePlaylistTracks(playlist.id, fallbackTracks);
+        if (fallback.tracks.length > 0) {
+          const cachedFallbackTracks = await this.cachePlaylistTracks(playlist.id, fallback.tracks, {
+            complete: fallback.complete,
+            replaceOnComplete: fallback.complete,
+          });
           return { tracks: cachedFallbackTracks, hasMore: false };
         }
       }
     }
 
-    if (tracks.length > 0) {
-      await this.cachePlaylistTracks(playlist.id, tracks);
+    if (tracks.length > 0 && !cachedInBranch) {
+      await this.cachePlaylistTracks(playlist.id, tracks, { complete: !page.has_continuation });
     }
 
     if (!page.has_continuation) {
@@ -4324,10 +4391,24 @@ export class YouTubeMusicDataSource extends DataSource {
     return { tracks, hasMore: true, nextPageKey: sessionKey };
   }
 
+  private getPlaylistCacheGeneration(playlistId: string): number {
+    return this.playlistCacheGeneration.get(this.normalizePlaylistId(playlistId)) ?? 0;
+  }
+
+  private bumpPlaylistCacheGeneration(playlistId: string): void {
+    const bare = this.normalizePlaylistId(playlistId);
+    this.playlistCacheGeneration.set(bare, (this.playlistCacheGeneration.get(bare) ?? 0) + 1);
+    this.playlistRefreshPromises.delete(playlistId);
+    this.playlistRefreshPromises.delete(bare);
+    this.playlistRefreshPromises.delete(`VL${bare}`);
+  }
+
   private async refreshPlaylistTracks(
     playlist: Playlist,
     cacheKey: string,
   ): Promise<{ changed: boolean; value: Track[] }> {
+    const startEpoch = this.cacheEpoch;
+    const startGen = this.getPlaylistCacheGeneration(playlist.id);
     let refresh = this.playlistRefreshPromises.get(playlist.id);
     if (!refresh) {
       refresh = this.fetchPlaylistTracksFresh(playlist).finally(() => {
@@ -4336,14 +4417,26 @@ export class YouTubeMusicDataSource extends DataSource {
       this.playlistRefreshPromises.set(playlist.id, refresh);
     }
 
-    const value = await refresh;
-    const changed = value.length > 0
-      ? await setCachedJson(cacheKey, value)
-      : false;
-    return { changed, value };
+    const result = await refresh;
+    if (
+      result.tracks.length === 0
+      || this.cacheEpoch !== startEpoch
+      || this.getPlaylistCacheGeneration(playlist.id) !== startGen
+    ) {
+      return { changed: false, value: result.tracks };
+    }
+    const existing = await this.readPlaylistTrackCache(playlist.id);
+    const merged = mergePlaylistTrackCacheEntry(existing, result.tracks, {
+      complete: result.complete,
+      replaceOnComplete: result.complete,
+    });
+    const changed = await setCachedJson(cacheKey, merged);
+    return { changed, value: merged.tracks };
   }
 
-  private async fetchPlaylistTracksFresh(playlist: Playlist): Promise<Track[]> {
+  private async fetchPlaylistTracksFresh(
+    playlist: Playlist,
+  ): Promise<{ tracks: Track[]; complete: boolean }> {
     const client = await this.getMusicClient();
     return this.collectPlaylistTracksWithEmptyRetries(client, playlist.id, "fresh-load");
   }
@@ -4407,7 +4500,11 @@ export class YouTubeMusicDataSource extends DataSource {
     if (!response.success) {
       throw new Error(`Playlist deletion returned HTTP ${response.status_code}.`);
     }
-    await setCachedJson(this.getPlaylistTrackCacheKey(playlist.id), []);
+    this.bumpPlaylistCacheGeneration(playlist.id);
+    await setCachedJson(
+      this.getPlaylistTrackCacheKey(playlist.id),
+      createPlaylistTrackCacheEntry([], true),
+    );
     logInternalInfo("YouTubeMusicDataSource.deletePlaylist", { playlistId });
   }
 
@@ -4467,6 +4564,20 @@ export class YouTubeMusicDataSource extends DataSource {
 
     const ids = extractPlaylistIdsFromAddToPlaylist(response.data);
 
+    // Sync confirmed memberships into any playlist already cached on disk so reads and writes agree.
+    await Promise.all(
+      ids.map(async (playlistId) => {
+        try {
+          const existing = await this.readPlaylistTrackCache(playlistId);
+          if (existing && !existing.tracks.some((item) => item.id === track.id)) {
+            await this.cachePlaylistTracks(playlistId, [track], { complete: false });
+          }
+        } catch {
+          // Best-effort cache sync; never fail the membership lookup over a cache write.
+        }
+      }),
+    );
+
     logInternalInfo("YouTubeMusicDataSource.getPlaylistIdsContainingTrack", {
       trackId: track.id,
       playlistCount: ids.length,
@@ -4489,43 +4600,75 @@ export class YouTubeMusicDataSource extends DataSource {
 
     try {
       const client = await this.getMusicClient();
-      const cacheKey = this.getPlaylistTrackCacheKey(playlist.id);
-      const cachedTracks = await getCachedJson<Track[]>(cacheKey);
-      const existingTracks = cachedTracks
-        ?? await this.collectPlaylistTracks(client, playlist.id);
-      if (existingTracks.some((item) => item.id === track.id)) {
-        if (!cachedTracks) await setCachedJson(cacheKey, existingTracks);
-        logInternalInfo("YouTubeMusicDataSource.addTrackToPlaylist already present", {
+      const targetBare = this.normalizePlaylistId(playlist.id);
+
+      // Verify live with YouTube before mutating: avoids both duplicate adds on stale/partial
+      // caches and false-positive blocks if a track was removed externally.
+      let verifiedLive = false;
+      try {
+        const containingIds = await this.getPlaylistIdsContainingTrack(track);
+        verifiedLive = true;
+        if (containingIds.some((id) => this.normalizePlaylistId(id) === targetBare)) {
+          await this.cachePlaylistTracks(playlist.id, [track], { complete: false });
+          logInternalInfo("YouTubeMusicDataSource.addTrackToPlaylist already present", {
+            trackId: track.id,
+            playlistId: playlist.id,
+            source: "live-membership",
+          });
+          return "already-present";
+        }
+      } catch (checkError) {
+        logInternalWarn("YouTubeMusicDataSource.addTrackToPlaylist live check failed, falling back to playlist fetch", {
           trackId: track.id,
           playlistId: playlist.id,
-          source: cachedTracks ? "cache" : "network",
+          error: checkError instanceof Error ? checkError.message : String(checkError),
         });
-        return "already-present";
       }
 
+      if (!verifiedLive) {
+        const fetched = await this.collectPlaylistTracks(client, playlist.id);
+        if (fetched.tracks.length > 0) {
+          await this.cachePlaylistTracks(playlist.id, fetched.tracks, {
+            complete: fetched.complete,
+            replaceOnComplete: fetched.complete,
+          });
+        }
+        if (fetched.tracks.some((item) => item.id === track.id)) {
+          logInternalInfo("YouTubeMusicDataSource.addTrackToPlaylist already present", {
+            trackId: track.id,
+            playlistId: playlist.id,
+            source: "network",
+          });
+          return "already-present";
+        }
+      }
+
+      this.bumpPlaylistCacheGeneration(playlist.id);
       await client.playlist.addVideos(this.editablePlaylistId(playlist.id), [track.id]);
 
-      let confirmedTracks: Track[] | null = null;
+      let confirmed: { tracks: Track[]; complete: boolean } | null = null;
       for (const delayMs of [0, 500, 1500, 3000]) {
         if (delayMs > 0) {
           await new Promise<void>((resolve) => globalThis.setTimeout(resolve, delayMs));
         }
 
-        const tracks = await this.collectPlaylistTracks(client, playlist.id);
-        if (tracks.some((item) => item.id === track.id)) {
-          confirmedTracks = tracks;
+        const collected = await this.collectPlaylistTracks(client, playlist.id);
+        if (collected.tracks.some((item) => item.id === track.id)) {
+          confirmed = collected;
           break;
         }
       }
 
-      if (confirmedTracks) {
-        await setCachedJson(cacheKey, confirmedTracks);
+      if (confirmed) {
+        await this.cachePlaylistTracks(playlist.id, confirmed.tracks, {
+          complete: confirmed.complete,
+          replaceOnComplete: confirmed.complete,
+        });
       } else {
         // addVideos succeeded but the read-back didn't see the song within the
         // retry window — YTM's eventual consistency can lag on large playlists.
-        // Treat as added so the user doesn't see a spurious error; the track
-        // will appear the next time the playlist is loaded.
-        // Ponytail: upgrade path is a longer/smarter backoff or a server-push.
+        // Still merge the track into the cache so subsequent reads agree immediately.
+        await this.cachePlaylistTracks(playlist.id, [track], { complete: false });
         logInternalWarn("YouTubeMusicDataSource.addTrackToPlaylist confirmation timeout, optimistically succeeding", {
           trackId: track.id,
           playlistId: playlist.id,
@@ -4684,11 +4827,12 @@ export class YouTubeMusicDataSource extends DataSource {
         throw new Error(`Playlist edit returned HTTP ${response.status_code}.`);
       }
 
-      const cachedTracks = await getCachedJson<Track[]>(cacheKey);
-      if (cachedTracks) {
+      this.bumpPlaylistCacheGeneration(playlist.id);
+      const cachedEntry = await this.readPlaylistTrackCache(playlist.id);
+      if (cachedEntry) {
         await setCachedJson(
           cacheKey,
-          cachedTracks.filter((item) => item.playlistItemId !== track.playlistItemId),
+          removeTrackFromCacheEntry(cachedEntry, (item) => item.playlistItemId === track.playlistItemId),
         );
       }
 
@@ -4752,14 +4896,15 @@ export class YouTubeMusicDataSource extends DataSource {
           likedSongs,
         });
       }
+      this.bumpPlaylistCacheGeneration(LIKED_SONGS_PLAYLIST_ID);
       const likedSongsCacheKey = this.getPlaylistTrackCacheKey(LIKED_SONGS_PLAYLIST_ID);
-      const cachedLikedSongs = await getCachedJson<Track[]>(likedSongsCacheKey);
+      const cachedLikedSongs = await this.readPlaylistTrackCache(LIKED_SONGS_PLAYLIST_ID);
       if (liked) {
-        await this.cachePlaylistTracks(LIKED_SONGS_PLAYLIST_ID, [track]);
+        await this.cachePlaylistTracks(LIKED_SONGS_PLAYLIST_ID, [track], { complete: false });
       } else if (cachedLikedSongs) {
         await setCachedJson(
           likedSongsCacheKey,
-          cachedLikedSongs.filter((item) => item.id !== track.id),
+          removeTrackFromCacheEntry(cachedLikedSongs, (item) => item.id === track.id),
         );
       }
 
