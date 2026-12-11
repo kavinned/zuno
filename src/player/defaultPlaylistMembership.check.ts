@@ -10,6 +10,7 @@ import {
   canCheckRemoteDefaultPlaylist,
   clearCheckedMembershipOnForget,
   resolveDefaultPlaylistMembership,
+  shouldCheckRemoteDefaultPlaylistTrack,
 } from "./defaultPlaylistMembership";
 
 function check(condition: boolean, message: string): void {
@@ -145,6 +146,76 @@ check(
     { action: "forget", trackId: "keep", playlistIds: ["PL1"] },
   ) !== null,
   "forget preserves checkedMembership for other playlists",
+);
+
+// Remote per-track check runs when a YouTube track is not currently resolved as in-playlist,
+// including after loaded playlist tracks override stale localStorage to false, but not when
+// the track was explicitly forgotten in-app.
+equal(
+  shouldCheckRemoteDefaultPlaylistTrack({
+    track: ytTrack("restored"),
+    playlist: ytPlaylist("PL1"),
+    canQueryRemote: true,
+    isCurrentTrackInPlaylist: false,
+    isForgottenInLoadedPlaylist: false,
+  }),
+  true,
+  "checks restored YouTube track not yet confirmed in default playlist",
+);
+equal(
+  shouldCheckRemoteDefaultPlaylistTrack({
+    track: ytTrack("restored"),
+    playlist: ytPlaylist("PL1"),
+    canQueryRemote: true,
+    isCurrentTrackInPlaylist: true,
+    isForgottenInLoadedPlaylist: false,
+  }),
+  false,
+  "skips check when track is already confirmed in default playlist",
+);
+equal(
+  shouldCheckRemoteDefaultPlaylistTrack({
+    track: ytTrack("removed-in-app"),
+    playlist: ytPlaylist("PL1"),
+    canQueryRemote: true,
+    isCurrentTrackInPlaylist: false,
+    isForgottenInLoadedPlaylist: true,
+  }),
+  false,
+  "skips check immediately after in-app removal so it does not race YouTube mutation",
+);
+equal(
+  shouldCheckRemoteDefaultPlaylistTrack({
+    track: ytTrack("restored"),
+    playlist: ytPlaylist("PL1"),
+    canQueryRemote: false,
+    isCurrentTrackInPlaylist: false,
+    isForgottenInLoadedPlaylist: false,
+  }),
+  false,
+  "skips check while remote queries are gated",
+);
+equal(
+  shouldCheckRemoteDefaultPlaylistTrack({
+    track: localTrack("C:/Music/a.mp3"),
+    playlist: ytPlaylist("PL1"),
+    canQueryRemote: true,
+    isCurrentTrackInPlaylist: false,
+    isForgottenInLoadedPlaylist: false,
+  }),
+  false,
+  "skips check for non-YouTube tracks",
+);
+equal(
+  shouldCheckRemoteDefaultPlaylistTrack({
+    track: ytTrack("restored"),
+    playlist: localPlaylist("local-playlist:1"),
+    canQueryRemote: true,
+    isCurrentTrackInPlaylist: false,
+    isForgottenInLoadedPlaylist: false,
+  }),
+  false,
+  "skips check for local playlists",
 );
 
 console.log("defaultPlaylistMembership: ok");

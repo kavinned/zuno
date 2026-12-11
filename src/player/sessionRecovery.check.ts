@@ -200,4 +200,28 @@ function makeDataSource(
   equal(controller.getState().error, null, "quietly");
 }
 
+// A cached startup returns immediately with librarySyncVersion 0 and bumps it when the
+// background fresh library sync lands (e.g. after brand-account selection settles).
+{
+  const deliverers: Array<(lib: typeof EMPTY_LIBRARY) => void> = [];
+  const controller = new LibraryController({
+    getTrack: async () => ({}),
+    getStreamUrl: async () => "",
+    restoreSession: async () => true,
+    getCachedLibrary: async () => EMPTY_LIBRARY,
+    getLibrary: async (onUpdate?: (lib: typeof EMPTY_LIBRARY) => void) => {
+      if (onUpdate) deliverers.push(onUpdate);
+      return EMPTY_LIBRARY;
+    },
+  } as never);
+
+  await controller.initialize();
+  equal(controller.getState().status, "ready", "cached startup reaches ready");
+  equal(controller.getState().librarySyncVersion, 0, "cached return does not bump librarySyncVersion");
+
+  equal(deliverers.length, 1, "cached startup registers background library update callback");
+  deliverers[0]({ ...EMPTY_LIBRARY });
+  equal(controller.getState().librarySyncVersion, 1, "background fresh sync bumps librarySyncVersion");
+}
+
 console.log("sessionRecovery.check passed");

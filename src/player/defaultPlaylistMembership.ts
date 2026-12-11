@@ -132,3 +132,23 @@ export function resolveDefaultPlaylistMembership(params: {
   if (isLocallyKnown) return true;
   return matchingChecked?.isIn ?? false;
 }
+
+export function shouldCheckRemoteDefaultPlaylistTrack(params: {
+  track: Track | null;
+  playlist: Playlist | null;
+  canQueryRemote: boolean;
+  isCurrentTrackInPlaylist: boolean;
+  isForgottenInLoadedPlaylist: boolean;
+}): boolean {
+  const {
+    track,
+    playlist,
+    canQueryRemote,
+    isCurrentTrackInPlaylist,
+    isForgottenInLoadedPlaylist,
+  } = params;
+  if (!track || !playlist || !canQueryRemote) return false;
+  if (track.source !== "youtube" || isLocalPlaylist(playlist)) return false;
+  if (isCurrentTrackInPlaylist || isForgottenInLoadedPlaylist) return false;
+  return true;
+}

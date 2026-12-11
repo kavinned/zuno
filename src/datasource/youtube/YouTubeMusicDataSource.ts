@@ -3081,6 +3081,7 @@ export class YouTubeMusicDataSource extends DataSource {
     if (changed) {
       this.musicClientPromise = null;
       this.webClientPromise = null;
+      this.playlistRefreshPromises.clear();
     }
     if (!cacheClient) {
       return this.createMusicClient(retrievePlayer);
@@ -4244,8 +4245,10 @@ export class YouTubeMusicDataSource extends DataSource {
       if (shouldRefreshPlaylistCache(cached)) {
         globalThis.setTimeout(() => {
           void this.refreshPlaylistTracks(playlist, cacheKey)
-            .then(({ changed, value }) => {
-              if (changed) onUpdate?.(value);
+            .then(({ value }) => {
+              // Delivered regardless of cache-write `changed`: a deduplicated sibling caller
+              // or failed disk write also reports `changed: false` after fetching fresh tracks.
+              if (value.length > 0) onUpdate?.(value);
             })
             .catch((error) => {
               logInternalWarn("YouTubeMusicDataSource.getPlaylistTracks background refresh failed", {

@@ -54,6 +54,7 @@ import {
   canCheckRemoteDefaultPlaylist,
   clearCheckedMembershipOnForget,
   resolveDefaultPlaylistMembership,
+  shouldCheckRemoteDefaultPlaylistTrack,
   type CheckedDefaultPlaylistMembership,
   type LoadedDefaultPlaylistTracks,
 } from "../../../player/defaultPlaylistMembership";
@@ -160,8 +161,10 @@ export function TrackInfo() {
   }, [defaultPlaylist, playlists]);
 
   const hasLibrary = libraryState.library !== null;
+  const isSignedOut = libraryState.status === "signed-out";
   const canCheckRemote = canCheckRemoteDefaultPlaylist(libraryState.status, hasLibrary);
   const isSessionConfirmed = libraryState.sessionConfirmedAt !== null;
+  const librarySyncVersion = libraryState.librarySyncVersion;
   const activeAccountName = libraryState.library?.account?.name ?? "";
 
   const isCurrentTrackInPlaylist = useMemo(() => {
@@ -193,6 +196,10 @@ export function TrackInfo() {
     targetPlaylist !== null
     && defaultPlaylistTracks !== null
     && barePlaylistId(defaultPlaylistTracks.playlistId) === barePlaylistId(targetPlaylist.id);
+  const isForgottenInLoadedPlaylist =
+    hasLoadedTargetPlaylist
+    && currentTrack !== null
+    && defaultPlaylistTracks.forgottenIds.has(currentTrack.id);
   const isCheckingMembership =
     !isCurrentTrackInPlaylist
     && (checkingTrackId === currentTrack?.id
@@ -202,8 +209,16 @@ export function TrackInfo() {
   currentTrackRef.current = currentTrack;
   const targetPlaylistRef = useRef(targetPlaylist);
   targetPlaylistRef.current = targetPlaylist;
-  const isCurrentTrackInPlaylistRef = useRef(isCurrentTrackInPlaylist);
-  isCurrentTrackInPlaylistRef.current = isCurrentTrackInPlaylist;
+  const prevAccountNameRef = useRef(activeAccountName);
+
+  useEffect(() => {
+    const prev = prevAccountNameRef.current;
+    prevAccountNameRef.current = activeAccountName;
+    if (prev && activeAccountName && prev !== activeAccountName) {
+      setDefaultPlaylistTracks(null);
+      setCheckedMembership(null);
+    }
+  }, [activeAccountName]);
 
   useEffect(() => {
     const offMutation = onPlaylistMembershipMutation((mutation) => {
@@ -234,7 +249,7 @@ export function TrackInfo() {
       if (
         !playlist
         || targetPlaylistIsLocal
-        || libraryState.status === "signed-out"
+        || isSignedOut
         || !hasLibrary
       ) {
         setDefaultPlaylistTracks(null);
@@ -245,7 +260,6 @@ export function TrackInfo() {
     }
 
     let active = true;
-    setCheckedMembership(null);
     setLoadingPlaylistId(playlist.id);
     const applyTracks = (tracks: Track[]) => {
       if (!active) return;
@@ -272,21 +286,28 @@ export function TrackInfo() {
     targetPlaylistId,
     targetPlaylistIsLocal,
     canQueryDefaultYouTubePlaylist,
-    libraryState.status,
+    isSignedOut,
     hasLibrary,
     isSessionConfirmed,
+    librarySyncVersion,
     activeAccountName,
     cacheClearNonce,
   ]);
 
   const currentTrackId = currentTrack?.id ?? null;
   const currentTrackSource = currentTrack?.source ?? null;
+  const shouldCheckTrackMembership = shouldCheckRemoteDefaultPlaylistTrack({
+    track: currentTrack,
+    playlist: targetPlaylist,
+    canQueryRemote: canQueryDefaultYouTubePlaylist,
+    isCurrentTrackInPlaylist,
+    isForgottenInLoadedPlaylist,
+  });
 
   useEffect(() => {
     const track = currentTrackRef.current;
     const playlist = targetPlaylistRef.current;
-    if (!track || !playlist || !canQueryDefaultYouTubePlaylist) return;
-    if (currentTrackSource !== "youtube" || isCurrentTrackInPlaylistRef.current) return;
+    if (!track || !playlist || !shouldCheckTrackMembership) return;
 
     let active = true;
     setCheckingTrackId(track.id);
@@ -323,8 +344,9 @@ export function TrackInfo() {
     currentTrackId,
     currentTrackSource,
     targetPlaylistId,
-    canQueryDefaultYouTubePlaylist,
+    shouldCheckTrackMembership,
     isSessionConfirmed,
+    librarySyncVersion,
     activeAccountName,
     cacheClearNonce,
   ]);

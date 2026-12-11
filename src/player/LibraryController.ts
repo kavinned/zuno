@@ -73,6 +73,8 @@ export interface LibraryState {
    * connection while every action against it silently failed.
    */
   sessionConfirmedAt: number | null;
+  /** Increments when a live background library refresh finishes (after channel selection settles). */
+  librarySyncVersion: number;
 }
 
 type Listener = () => void;
@@ -139,6 +141,7 @@ export class LibraryController {
     pendingLikeTrackIds: new Set(),
     error: null,
     sessionConfirmedAt: null,
+    librarySyncVersion: 0,
   };
 
   /** Which flow `setAuthStage` is reporting for; the two share every stage but the first. */
@@ -496,7 +499,13 @@ export class LibraryController {
       const library = await withTimeout(
         this.dataSource.getLibrary(
           (updatedLibrary) => {
-            this.setState({ status: "ready", library: updatedLibrary, authPrompt: null, error: null });
+            this.setState({
+              status: "ready",
+              library: updatedLibrary,
+              authPrompt: null,
+              error: null,
+              librarySyncVersion: this.state.librarySyncVersion + 1,
+            });
           },
           (error) => {
             // A background refresh, so there is no caller to throw to — this is the only way an
